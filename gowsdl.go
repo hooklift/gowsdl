@@ -160,6 +160,9 @@ func (g *GoWSDL) Start() (map[string][]byte, error) {
 
 func (g *GoWSDL) fetchFile(loc *Location) (data []byte, err error) {
 	if loc.f != "" {
+		if err = g.checkInsideWSDLDir(loc.f); err != nil {
+			return nil, err
+		}
 		log.Println("Reading", "file", loc.f)
 		data, err = ioutil.ReadFile(loc.f)
 	} else {
@@ -167,6 +170,17 @@ func (g *GoWSDL) fetchFile(loc *Location) (data []byte, err error) {
 		data, err = downloadFile(loc.u.String(), g.ignoreTLS)
 	}
 	return
+}
+
+// checkInsideWSDLDir refuses a schemaLocation that resolves outside the
+// directory of the WSDL file, so a WSDL cannot make us read arbitrary files.
+func (g *GoWSDL) checkInsideWSDLDir(file string) error {
+	rel, err := filepath.Rel(filepath.Dir(g.loc.f), file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("refusing to read %s: outside the WSDL directory", file)
+	}
+
+	return nil
 }
 
 func (g *GoWSDL) unmarshal() error {
