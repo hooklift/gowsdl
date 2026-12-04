@@ -12,6 +12,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -170,4 +171,67 @@ func getTypeDeclaration(resp map[string][]byte, name string) (string, error) {
 		return "", err
 	}
 	return buf.String(), nil
+}
+
+const includeTestWSDL = `<definitions name="Inc" targetNamespace="http://example.com/inc" xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:tns="http://example.com/inc">
+	<types>
+		<schema targetNamespace="http://example.com/inc" xmlns="http://www.w3.org/2001/XMLSchema">
+			<include schemaLocation="%s"/>
+		</schema>
+	</types>
+</definitions>`
+
+const includeTestXSD = `<schema targetNamespace="http://example.com/inc" xmlns="http://www.w3.org/2001/XMLSchema">
+	<element name="Thing" type="string"/>
+</schema>`
+
+func writeIncludeFixture(t *testing.T, path, content string) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSchemaLocationInsideWSDLDirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeIncludeFixture(t, filepath.Join(dir, "wsdl", "svc.wsdl"), fmt.Sprintf(includeTestWSDL, "xsd/thing.xsd"))
+	writeIncludeFixture(t, filepath.Join(dir, "wsdl", "xsd", "thing.xsd"), includeTestXSD)
+
+	g, err := NewGoWSDL(filepath.Join(dir, "wsdl", "svc.wsdl"), "myservice", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = g.Start(); err != nil {
+		t.Errorf("relative include inside the WSDL directory should resolve: %v", err)
+	}
+}
+
+func TestSchemaLocationOutsideWSDLDirectoryIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "secret", "thing.xsd")
+	writeIncludeFixture(t, outside, includeTestXSD)
+
+	for name, ref := range map[string]string{
+		"parent directory": "../secret/thing.xsd",
+		"absolute path":    outside,
+	} {
+		t.Run(name, func(t *testing.T) {
+			wsdl := filepath.Join(dir, "wsdl", "svc.wsdl")
+			writeIncludeFixture(t, wsdl, fmt.Sprintf(includeTestWSDL, ref))
+
+			g, err := NewGoWSDL(wsdl, "myservice", false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err = g.Start(); err == nil {
+				t.Error("an include outside the WSDL directory should be refused")
+			}
+		})
+	}
 }
